@@ -1,0 +1,689 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Night Bowling</title>
+<link href="https://fonts.googleapis.com/css2?family=Monoton&family=Rajdhani:wght@500;700&display=swap" rel="stylesheet">
+<style>
+  html, body { margin:0; height:100%; overflow:hidden; background:#120822; color:#F6F0FF; font-family:Rajdhani, sans-serif; }
+  canvas { display:block; }
+  h1 { position:fixed; top:14px; left:20px; margin:0; font:400 clamp(24px,4vw,40px) Monoton, cursive; color:#FF3DAE; text-shadow:0 0 14px #FF3DAE; }
+  #hud { position:fixed; left:50%; bottom:16px; transform:translateX(-50%); width:min(460px,90vw); box-sizing:border-box; padding:8px 16px; background:#25123Fdd; border:1px solid #29E7FF66; border-radius:14px; box-shadow:0 10px 30px #0009; text-align:center; }
+  #bar { height:12px; margin:8px 0; border-radius:6px; background:#120822; overflow:hidden; }
+  #fill { height:100%; width:0; background:#29E7FF; }
+  #status { font-size:20px; font-weight:700; }
+  kbd { font-family:inherit; font-weight:700; color:#29E7FF; }
+  #card { position:fixed; top:70px; left:50%; transform:translateX(-50%); width:min(720px,96vw); display:grid; grid-template-columns:repeat(9,1fr) 1.5fr; gap:3px; text-align:center; font-weight:700; }
+  .frame { background:#25123Fdd; border:1px solid #29E7FF55; border-radius:8px; overflow:hidden; }
+  .frame.now { border-color:#FF3DAE; box-shadow:0 0 12px #FF3DAE; }
+  .frame small { display:block; font-size:12px; background:#120822; }
+  .marks { display:flex; justify-content:space-around; height:22px; font-size:clamp(12px,2.4vw,18px); }
+  .marks b.x { color:#FF3DAE; } .marks b.s { color:#29E7FF; }
+  .total { height:24px; font-size:clamp(13px,2.6vw,20px); }
+  canvas { touch-action:none; }
+  #hud, #card { pointer-events:none; }
+  #top { position:fixed; top:16px; right:14px; display:flex; gap:10px; align-items:center; font-weight:700; font-size:18px; }
+  #mute { font:700 15px Rajdhani, sans-serif; color:#F6F0FF; background:#25123F; border:1px solid #29E7FF; border-radius:8px; padding:5px 10px; cursor:pointer; transition:transform .1s, box-shadow .2s; }
+  #mute:hover { box-shadow:0 0 12px #29E7FF; transform:translateY(-1px); }
+  #mute:active { transform:translateY(1px); }
+  #banner { position:fixed; top:38%; width:100%; text-align:center; pointer-events:none; opacity:0; font:400 clamp(52px,13vw,130px) Monoton, cursive; }
+  #banner.show { animation:neon 1.8s forwards; }
+  @keyframes neon { 0%,12% {opacity:0} 8%,18%,80% {opacity:1} 100% {opacity:0} }
+  @media (prefers-reduced-motion:reduce) { @keyframes neon { 0%,80% {opacity:1} 100% {opacity:0} } }
+  .touch { display:none; }
+  @media (pointer:coarse) { .keys { display:none; } .touch { display:block; } h1 { font-size:22px; } }
+  @media (max-height:500px) {
+    h1 { font-size:20px; top:8px; } #top { top:8px; }
+    #card { top:44px; } .frame small { font-size:10px; } .marks, .total { height:17px; font-size:13px; }
+    #hud { left:10px; bottom:10px; transform:none; width:200px; font-size:13px; } #status { font-size:15px; }
+  }
+</style>
+</head>
+<body>
+<h1>Night Bowling</h1>
+<div id="card"></div>
+<div id="top"><span id="best"></span><button id="mute">Sound on</button></div>
+<div id="banner" role="status"></div>
+<div id="hud">
+  <div id="status">Line up your shot</div>
+  <div id="bar"><div id="fill"></div></div>
+  <div id="spinText">Spin: none</div>
+  <div class="keys"><kbd>← →</kbd> move &nbsp; <kbd>A D</kbd> aim &nbsp; <kbd>Q E</kbd> spin &nbsp; hold <kbd>Space</kbd> for power, release to bowl</div>
+  <div class="touch">Drag sideways to move. Swipe up to bowl: faster is stronger, a curved swipe adds spin.</div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+// ---------- Scoring rules (no graphics, so it is easy to test) ----------
+const sym = n => n === 10 ? 'X' : n === 0 ? '-' : String(n);
+
+// rolls = pins knocked down by each ball, in order
+function scoreGame(rolls) {
+  const frames = [];
+  let i = 0, running = 0, known = true;
+  for (let f = 0; f < 10; f++) {
+    const [a, b, c] = rolls.slice(i, i + 3);
+    let marks = [], points = null;
+    if (a === undefined) {
+      // frame not started
+    } else if (f === 9) {                       // 10th frame: up to 3 balls
+      marks = [sym(a)];
+      if (b !== undefined) marks.push(a < 10 && a + b === 10 ? '/' : sym(b));
+      if (c !== undefined) marks.push(a === 10 && b < 10 && b + c === 10 ? '/' : sym(c));
+      const bonus = a === 10 || a + b >= 10;
+      if (b !== undefined && (!bonus || c !== undefined)) points = a + b + (bonus ? c : 0);
+    } else if (a === 10) {                      // strike: 10 + next 2 balls
+      marks = ['X'];
+      if (c !== undefined) points = 10 + b + c;
+      i += 1;
+    } else {
+      marks = [sym(a)];
+      if (b !== undefined) {
+        marks.push(a + b === 10 ? '/' : sym(b));
+        if (a + b < 10) points = a + b;
+        else if (c !== undefined) points = 10 + c;   // spare: 10 + next ball
+      }
+      i += 2;
+    }
+    known = known && points !== null;
+    if (known) running += points;
+    frames.push({ marks, total: known ? running : null });
+  }
+  return frames;
+}
+
+// Which ball comes next, and does it need a full rack of pins?
+function nextBall(rolls) {
+  let i = 0;
+  for (let frame = 1; frame <= 9; frame++) {
+    if (i >= rolls.length) return { frame, ball: 1, newRack: true };
+    if (rolls[i] === 10) { i += 1; continue; }
+    if (i + 1 >= rolls.length) return { frame, ball: 2, newRack: false };
+    i += 2;
+  }
+  const [a, b, c] = rolls.slice(i);
+  if (a === undefined) return { frame: 10, ball: 1, newRack: true };
+  if (b === undefined) return { frame: 10, ball: 2, newRack: a === 10 };
+  if (c === undefined && a + b >= 10) return { frame: 10, ball: 3, newRack: b === 10 || (a < 10 && a + b === 10) };
+  return { over: true };
+}
+
+// ---------- Tests (results appear in the browser console, F12) ----------
+function runTests() {
+  [['Perfect game', Array(12).fill(10), 300],
+   ['All spares of 5', Array(21).fill(5), 150],
+   ['All gutter balls', Array(20).fill(0), 0]
+  ].forEach(([name, rolls, expected]) => {
+    const got = scoreGame(rolls)[9].total;
+    const ok = got === expected && nextBall(rolls).over === true;
+    console.log(`${ok ? 'PASS' : 'FAIL'}: ${name} = ${got} (expected ${expected})`);
+  });
+}
+runTests();
+</script>
+<script>
+const statusEl = document.getElementById('status');
+const fill = document.getElementById('fill');
+if (!window.THREE) statusEl.textContent = 'The 3D library did not load. Check your internet and refresh.';
+
+// ---------- Scene ----------
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x120822);
+scene.fog = new THREE.Fog(0x120822, 16, 40);
+const camera = new THREE.PerspectiveCamera(55, 1, 0.1, 100);
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+document.body.appendChild(renderer.domElement);
+
+function resize() {
+  renderer.setSize(innerWidth, innerHeight);
+  camera.aspect = innerWidth / innerHeight;
+  camera.fov = camera.aspect < 1 ? 72 : 55;   // wider view on tall screens
+  const lift = innerHeight > 500 ? innerHeight * 0.06 : 0;   // keep the ball above the panel
+  camera.setViewOffset(innerWidth, innerHeight, 0, lift, innerWidth, innerHeight);
+}
+addEventListener('resize', resize);
+resize();
+
+scene.add(new THREE.HemisphereLight(0xf6f0ff, 0x25123f, 0.75));
+function light(color, x, y, z, strength) {
+  const l = new THREE.PointLight(color, strength, 12);
+  l.position.set(x, y, z);
+  scene.add(l);
+}
+light(0xff3dae, -2, 1, -4, 0.8);
+light(0x29e7ff, 2, 1, -11, 0.8);
+light(0xffffff, 0, 2.5, -19, 0.9);
+
+function box(w, h, d, material, x, y, z) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), material);
+  m.position.set(x, y, z);
+  scene.add(m);
+  return m;
+}
+const glow = (color, opacity) => new THREE.MeshBasicMaterial({
+  color, transparent: true, opacity, blending: THREE.AdditiveBlending, depthWrite: false });
+
+// ---------- Lane (wood drawn on a canvas) ----------
+const art = document.createElement('canvas');
+art.width = 256; art.height = 1024;
+const g = art.getContext('2d');
+for (let i = 0; i < 16; i++) {
+  g.fillStyle = `hsl(29, 52%, ${47 + (i * 7) % 11}%)`;
+  g.fillRect(i * 16, 0, 16, 1024);
+  g.fillStyle = '#6b3f1d';
+  g.fillRect(i * 16, 0, 1, 1024);
+}
+g.fillStyle = '#5a1f4a';
+for (let i = -3; i <= 3; i++) {             // aiming arrows
+  const x = 128 + i * 32, y = 700 + Math.abs(i) * 16;
+  g.beginPath(); g.moveTo(x, y); g.lineTo(x - 7, y + 28); g.lineTo(x + 7, y + 28); g.fill();
+}
+g.fillStyle = '#F6F0FF';
+g.fillRect(0, 936, 256, 5);                 // foul line
+
+const lane = new THREE.Mesh(new THREE.PlaneGeometry(2, 24),
+  new THREE.MeshStandardMaterial({ map: new THREE.CanvasTexture(art),
+    roughness: 0.22, metalness: 0.1, transparent: true, opacity: 0.86 }));
+lane.rotation.x = -Math.PI / 2;
+lane.position.z = -10;
+scene.add(lane);
+
+// ---------- Gutters and neon ----------
+const gutterMat = new THREE.MeshStandardMaterial({ color: 0x1b0e30, roughness: 0.35, metalness: 0.6 });
+[[-1, 0xff3dae], [1, 0x29e7ff]].forEach(([side, color]) => {
+  box(0.36, 0.04, 24, gutterMat, side * 1.18, -0.1, -10);
+  box(0.05, 0.05, 24, new THREE.MeshBasicMaterial({ color }), side * 1.4, 0.02, -10);
+  box(0.16, 0.14, 24, glow(color, 0.22), side * 1.4, 0.02, -10);
+  box(0.09, 0.002, 22, glow(color, 0.18), side * 0.92, 0.003, -10);   // shine on the wood
+});
+// Neon frames around the pin deck
+for (let i = 0; i < 3; i++) {
+  const mat = new THREE.MeshBasicMaterial({ color: i % 2 ? 0x29e7ff : 0xff3dae });
+  const w = 1.5 + i * 0.35, h = 1.3 + i * 0.3, z = -22.2 + i * 0.5;
+  box(w * 2, 0.05, 0.05, mat, 0, h, z);
+  box(0.05, h, 0.05, mat, -w, h / 2, z);
+  box(0.05, h, 0.05, mat, w, h / 2, z);
+}
+
+// Adds an object plus an upside-down copy, seen through the glossy lane
+function withReflection(obj) {
+  const copy = obj.clone();
+  copy.scale.y = -1;
+  scene.add(obj, copy);
+  return copy;
+}
+
+// ---------- 10 pins ----------
+const profile = [[0,0],[.065,0],[.11,.14],[.115,.22],[.09,.34],[.048,.46],[.045,.52],[.065,.6],[.062,.66],[.035,.695],[0,.7]]
+  .map(p => new THREE.Vector2(p[0], p[1]));
+const pinGeo = new THREE.LatheGeometry(profile, 24);
+const pinMat = new THREE.MeshStandardMaterial({ color: 0xf6f0ff, roughness: 0.25, emissive: 0x2a2236 });
+const stripeMat = new THREE.MeshBasicMaterial({ color: 0xff3dae });
+const pins = [];
+for (let row = 0; row < 4; row++) {
+  for (let i = 0; i <= row; i++) {
+    const pin = new THREE.Group();
+    pin.add(new THREE.Mesh(pinGeo, pinMat));
+    [0.47, 0.51].forEach(y => {
+      const s = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.018, 24, 1, true), stripeMat);
+      s.position.y = y;
+      pin.add(s);
+    });
+    pin.position.set((i - row / 2) * 0.55, 0, -20 - row * 0.48);
+    pin.userData = { home: pin.position.clone(), copy: withReflection(pin) };
+    pins.push(pin);
+  }
+}
+
+// ---------- Ball ----------
+const R = 0.2;
+const ball = new THREE.Group();
+ball.add(new THREE.Mesh(new THREE.SphereGeometry(R, 32, 24),
+  new THREE.MeshStandardMaterial({ color: 0x6a1fb5, roughness: 0.12, metalness: 0.35 })));
+const holeMat = new THREE.MeshBasicMaterial({ color: 0x08030f });
+[[-.3, 1, .2], [.3, 1, .2], [0, 1, -.35]].forEach(p => {
+  const hole = new THREE.Mesh(new THREE.SphereGeometry(0.03, 12, 8), holeMat);
+  hole.position.set(...p).normalize().multiplyScalar(R - 0.012);
+  ball.add(hole);
+});
+const ballCopy = withReflection(ball);
+const shadow = new THREE.Mesh(new THREE.CircleGeometry(R, 24),
+  new THREE.MeshBasicMaterial({ color: 0, transparent: true, opacity: 0.4, depthWrite: false }));
+shadow.rotation.x = -Math.PI / 2;
+scene.add(shadow);
+
+// Dotted aim line
+const aimLine = new THREE.Group();
+for (let i = 1; i <= 12; i++) {
+  const dot = new THREE.Mesh(new THREE.CircleGeometry(0.03, 12), glow(0x29e7ff, 1 - i / 15));
+  dot.rotation.x = -Math.PI / 2;
+  dot.position.set(0, 0.006, -i * 0.6);
+  aimLine.add(dot);
+}
+scene.add(aimLine);
+
+// ---------- Physics (our own, no library) ----------
+const BALL_MASS = 5, PIN_MASS = 1.5, PIN_R = 0.11;
+const TIP_LIMIT = 0.22;      // radians: lean further than this and the pin falls
+const FLAT = 1.48;           // angle of a pin lying down
+const HEIGHTS = [0, 0.3, 0.58];   // three check points: base, middle, head
+const UP = new THREE.Vector3(0, 1, 0), axis = new THREE.Vector3();
+const ballVel = { x: 0, z: 0 };
+
+// A pin's check points on the floor. Leaning pins reach further out.
+function points(p) {
+  const d = p.userData;
+  return HEIGHTS.map(h => {
+    const reach = Math.sin(d.a) * h, swing = d.w * Math.cos(d.a) * h;
+    return { x: p.position.x + d.dx * reach, z: p.position.z + d.dz * reach,
+             vx: d.vx + d.dx * swing, vz: d.vz + d.dz * swing };
+  });
+}
+
+// Start tipping a pin in the direction it was pushed
+function tip(p, ix, iz) {
+  const d = p.userData, push = Math.hypot(ix, iz);
+  if (push < 0.05) return;
+  if (d.a < TIP_LIMIT) { d.dx = ix / push; d.dz = iz / push; d.w += push * 4; }
+  d.w = Math.min(d.w, 9);
+}
+
+// Two circles touching: returns the push (impulse) along the line between them
+function bounce(a, b, minDist, massA, massB) {
+  const dx = b.x - a.x, dz = b.z - a.z, dist = Math.hypot(dx, dz);
+  if (dist >= minDist || dist === 0) return null;
+  const nx = dx / dist, nz = dz / dist;
+  const closing = (a.vx - b.vx) * nx + (a.vz - b.vz) * nz;
+  const j = closing > 0 ? 1.6 * closing / (1 / massA + 1 / massB) : 0;
+  return { nx, nz, j, overlap: minDist - dist };
+}
+
+function collide() {
+  // 1. Ball against pins
+  if (!inGutter && ball.visible) for (const p of pins) {
+    const d = p.userData;
+    if (d.gone) continue;
+    for (const q of points(p)) {
+      const hit = bounce({ x: ball.position.x, z: ball.position.z, vx: ballVel.x, vz: ballVel.z },
+                         q, R + PIN_R, BALL_MASS, PIN_MASS);
+      if (!hit) continue;
+      clack(hit.j / 8);
+      ballVel.x -= hit.j / BALL_MASS * hit.nx;
+      ballVel.z -= hit.j / BALL_MASS * hit.nz;
+      const ix = hit.j / PIN_MASS * hit.nx, iz = hit.j / PIN_MASS * hit.nz;
+      d.vx += ix * 0.6; d.vz += iz * 0.6;
+      tip(p, ix, iz);
+      p.position.x += hit.nx * hit.overlap;
+      p.position.z += hit.nz * hit.overlap;
+      break;
+    }
+  }
+  // 2. Pins against pins: use the closest pair of check points
+  for (let i = 0; i < pins.length; i++) {
+    for (let k = i + 1; k < pins.length; k++) {
+      if (pins[i].userData.gone || pins[k].userData.gone) continue;
+      const A = pins[i], B = pins[k], pa = points(A), pb = points(B);
+      let best = null;
+      for (const a of pa) for (const b of pb) {
+        const hit = bounce(a, b, PIN_R * 2, PIN_MASS, PIN_MASS);
+        if (hit && (!best || hit.overlap > best.overlap)) best = hit;
+      }
+      if (!best) continue;
+      clack(best.j / 3);
+      const push = best.j / PIN_MASS, half = best.overlap / 2;
+      A.userData.vx -= push * best.nx; A.userData.vz -= push * best.nz;
+      B.userData.vx += push * best.nx; B.userData.vz += push * best.nz;
+      tip(A, -push * best.nx, -push * best.nz);
+      tip(B, push * best.nx, push * best.nz);
+      A.position.x -= best.nx * half; A.position.z -= best.nz * half;
+      B.position.x += best.nx * half; B.position.z += best.nz * half;
+    }
+  }
+}
+
+function movePins(dt) {
+  const friction = Math.exp(-3 * dt);
+  for (const p of pins) {
+    const d = p.userData;
+    if (d.gone) continue;
+    const speedNow = Math.hypot(d.vx, d.vz);
+    if (speedNow > 5) { d.vx *= 5 / speedNow; d.vz *= 5 / speedNow; }
+    p.position.x += d.vx * dt;
+    p.position.z += d.vz * dt;
+    d.vx *= friction; d.vz *= friction;
+    if (Math.abs(p.position.x) > 1.3) { p.position.x = Math.sign(p.position.x) * 1.3; d.vx *= -0.5; }
+    if (p.position.z < -22.1) { p.position.z = -22.1; d.vz *= -0.3; }
+    // Gravity: a small lean rocks back, a big lean falls over
+    if (d.a > 0 || d.w > 0) {
+      d.w += (d.a < TIP_LIMIT ? -12 : 16 * Math.sin(d.a)) * dt;
+      d.a += d.w * dt;
+      if (d.a <= 0) { d.a = 0; d.w = 0; }
+      if (d.a >= FLAT) { d.a = FLAT; d.w = 0; }
+    }
+  }
+}
+
+function moveBall(dt) {
+  if (!inGutter) {
+    if (ball.position.z < -7) ballVel.x += spin * 0.9 * dt;   // hook starts past the oil
+    if (Math.abs(ball.position.x) > 1) {
+      inGutter = true;
+      ball.position.x = Math.sign(ball.position.x) * 1.18;
+      ballVel.x = 0;
+    }
+  }
+  ball.position.x += ballVel.x * dt;
+  ball.position.z += ballVel.z * dt;
+  if (inGutter) ball.position.y += (0.12 - ball.position.y) * Math.min(1, dt * 15);
+  const v = Math.hypot(ballVel.x, ballVel.z);
+  if (v > 0) ball.rotateOnWorldAxis(axis.set(ballVel.z / v, 0, -ballVel.x / v), v * dt / R);
+  ball.rotateOnWorldAxis(UP, spin * 8 * dt);
+  if (ball.position.z < -22.3 || v < 0.3) ball.visible = false;   // into the pit
+}
+
+// Draw each object, its mirror image and the ball's shadow
+function mirror(obj, copy) {
+  copy.position.set(obj.position.x, -obj.position.y, obj.position.z);
+  const q = obj.quaternion;
+  copy.quaternion.set(-q.x, q.y, -q.z, q.w);
+  copy.visible = obj.visible;
+}
+function draw() {
+  for (const p of pins) {
+    const d = p.userData;
+    p.position.y = Math.sin(d.a) * 0.1 - (Math.abs(p.position.x) > 1.05 ? 0.08 : 0);
+    p.quaternion.setFromAxisAngle(axis.set(d.dz, 0, -d.dx), d.a);
+    p.visible = !d.gone;
+    mirror(p, d.copy);
+  }
+  mirror(ball, ballCopy);
+  shadow.visible = ball.visible;
+  shadow.position.set(ball.position.x, inGutter ? -0.075 : 0.004, ball.position.z);
+}
+
+// ---------- Controls ----------
+let state = 'aim';           // aim, charge, roll or wait
+let startX = 0, aim = 0, spin = 0, power = 0, chargeTime = 0, rollTime = 0, waitTime = 0;
+let inGutter = false;
+const keys = {};
+const spinText = document.getElementById('spinText');
+
+addEventListener('keydown', e => {
+  if (e.target.tagName === 'BUTTON' && (e.code === 'Space' || e.code === 'Enter')) return;
+  if (['Space', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
+  keys[e.code] = true;
+  if (e.code === 'Space' && !e.repeat && state === 'over') {
+    playAgain();
+  } else if (e.code === 'Space' && !e.repeat && state === 'aim') {
+    state = 'charge';
+    chargeTime = 0;
+    statusEl.textContent = 'Release to bowl';
+  }
+});
+addEventListener('keyup', e => {
+  keys[e.code] = false;
+  if (e.code === 'Space' && state === 'charge') {
+    throwBall();
+  }
+});
+function throwBall() {
+  state = 'roll';
+  const speed = 6 + power * 8;
+  ballVel.x = speed * Math.sin(aim);
+  ballVel.z = -speed * Math.cos(aim);
+  rollTime = 0;
+  aimLine.visible = false;
+  statusEl.textContent = 'Rolling…';
+}
+addEventListener('blur', () => {
+  for (const k in keys) keys[k] = false;
+  if (state === 'charge') reset();
+});
+
+function reset() {
+  state = 'aim';
+  power = 0;
+  inGutter = false;
+  fill.style.width = '0';
+  ball.position.set(startX, R, 0.3);
+  ball.rotation.set(0, 0, 0);
+  ball.visible = true;
+  aimLine.visible = true;
+  const n = nextBall(rolls);
+  statusEl.textContent = `Frame ${n.frame}, ball ${n.ball}`;
+}
+
+const rolls = [];
+const isDown = p => p.userData.a > TIP_LIMIT || Math.abs(p.position.x) > 1.05;
+
+function rack() {                       // all 10 pins back up
+  for (const p of pins) {
+    p.position.copy(p.userData.home);
+    Object.assign(p.userData, { vx: 0, vz: 0, a: 0, w: 0, dx: 0, dz: -1, gone: false });
+  }
+}
+
+function showCard() {
+  const n = nextBall(rolls);
+  document.getElementById('card').innerHTML = scoreGame(rolls).map((f, i) =>
+    `<div class="frame${n.frame === i + 1 ? ' now' : ''}"><small>${i + 1}</small>
+     <div class="marks">${f.marks.map(m => `<b class="${m === 'X' ? 'x' : m === '/' ? 's' : ''}">${m}</b>`).join('')}</div>
+     <div class="total">${f.total ?? ''}</div></div>`).join('');
+}
+
+function recordBall() {                 // count the pins once they have settled
+  const inPlay = pins.filter(p => !p.userData.gone);
+  const down = inPlay.filter(isDown).length;
+  const before = nextBall(rolls);
+  rolls.push(down);
+  if (before.newRack && down === 10) { banner('STRIKE!', '#FF3DAE'); chime([523, 659, 784, 1047]); }
+  else if (!before.newRack && down === inPlay.length) { banner('SPARE!', '#29E7FF'); chime([523, 784]); }
+  statusEl.textContent =
+    before.newRack && down === 10 ? 'STRIKE!' :
+    !before.newRack && down === inPlay.length ? 'SPARE!' :
+    inGutter && !down ? 'Gutter ball' : `${down} pins down`;
+  showCard();
+}
+
+function nextTurn() {
+  const n = nextBall(rolls);
+  if (n.over) {
+    state = 'over';
+    const total = scoreGame(rolls)[9].total;
+    statusEl.textContent = `${saveBest(total) ? 'New best' : 'Game over'}: ${total}. Press Space or tap to play again`;
+    return;
+  }
+  if (n.newRack) rack();
+  else for (const p of pins) {          // clear fallen pins, steady the rest
+    if (isDown(p)) p.userData.gone = true;
+    Object.assign(p.userData, { vx: 0, vz: 0, a: 0, w: 0 });
+  }
+  reset();
+}
+
+rack();
+reset();
+showCard();
+
+// ---------- Sounds (made in code, no audio files) ----------
+let audio = null, noise, rollGain, muted = false, lastClack = 0;
+function startSound() {                 // browsers only allow sound after a tap or key press
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return;
+  if (!audio) {
+    audio = new AC();
+    noise = audio.createBuffer(1, audio.sampleRate, audio.sampleRate);
+    noise.getChannelData(0).forEach((_, i, d) => d[i] = Math.random() * 2 - 1);
+    const src = audio.createBufferSource(), low = audio.createBiquadFilter();
+    src.buffer = noise; src.loop = true; low.frequency.value = 180;
+    rollGain = audio.createGain(); rollGain.gain.value = 0;
+    src.connect(low).connect(rollGain).connect(audio.destination);
+    src.start();
+  }
+  if (audio.state === 'suspended') audio.resume();
+}
+['keydown', 'pointerdown', 'pointerup'].forEach(t => addEventListener(t, startSound));
+
+function play(source, volume, length, delay = 0) {
+  const t = audio.currentTime + delay, gain = audio.createGain();
+  gain.gain.setValueAtTime(volume, t);
+  gain.gain.exponentialRampToValueAtTime(0.001, t + length);
+  source.connect(gain).connect(audio.destination);
+  source.start(t);
+  source.stop(t + length);
+}
+function clack(strength) {              // wooden pin knock
+  if (!audio || muted || strength < 0.15 || audio.currentTime - lastClack < 0.03) return;
+  lastClack = audio.currentTime;
+  const src = audio.createBufferSource(), band = audio.createBiquadFilter();
+  src.buffer = noise; band.type = 'bandpass'; band.Q.value = 4;
+  band.frequency.value = 900 + Math.random() * 1200;
+  const gain = audio.createGain(), t = audio.currentTime;
+  gain.gain.setValueAtTime(Math.min(1, strength), t);
+  gain.gain.exponentialRampToValueAtTime(0.001, t + 0.12);
+  src.connect(band).connect(gain).connect(audio.destination);
+  src.start(t);
+  src.stop(t + 0.12);
+}
+function chime(notes) {
+  if (!audio || muted) return;
+  notes.forEach((f, i) => {
+    const o = audio.createOscillator();
+    o.type = 'triangle'; o.frequency.value = f;
+    play(o, 0.2, 0.35, i * 0.1);
+  });
+}
+try { muted = !!localStorage.getItem('nightBowlingMuted'); } catch (e) {}
+if (muted) document.getElementById('mute').textContent = 'Sound off';
+document.getElementById('mute').addEventListener('click', e => {
+  muted = !muted;
+  e.target.textContent = muted ? 'Sound off' : 'Sound on';
+  if (e.detail) e.target.blur();        // mouse or touch: give Space back to bowling
+  try { localStorage.setItem('nightBowlingMuted', muted ? '1' : ''); } catch (err) {}
+});
+
+// ---------- Messages and best score ----------
+function banner(text, color) {
+  const el = document.getElementById('banner');
+  el.textContent = text;
+  el.style.color = color;
+  el.style.textShadow = `0 0 24px ${color}`;
+  el.classList.remove('show');
+  void el.offsetWidth;                  // restart the animation
+  el.classList.add('show');
+}
+let best = 0;
+try { best = Number(localStorage.getItem('nightBowlingBest')) || 0; } catch (e) {}
+const showBest = () => document.getElementById('best').textContent = `Best ${best}`;
+showBest();
+function saveBest(score) {
+  if (score <= best) return false;
+  best = score;
+  try { localStorage.setItem('nightBowlingBest', best); } catch (e) {}
+  showBest();
+  return true;
+}
+
+// ---------- Swipe to bowl ----------
+let swipe = null;
+const canvas = renderer.domElement;
+function playAgain() { rolls.length = 0; rack(); reset(); showCard(); }
+canvas.addEventListener('pointerdown', e => {
+  if (state === 'over') return playAgain();
+  if (state !== 'aim') return;
+  swipe = { x: e.clientX, y: e.clientY, startX, mode: null, path: [] };
+  canvas.setPointerCapture(e.pointerId);
+});
+canvas.addEventListener('pointermove', e => {
+  if (!swipe || state !== 'aim') return;
+  const dx = e.clientX - swipe.x, dy = e.clientY - swipe.y;
+  if (!swipe.mode && Math.hypot(dx, dy) > 12) {
+    swipe.mode = Math.abs(dx) > Math.abs(dy) ? 'move' : 'throw';
+    swipe.time = performance.now();
+  }
+  if (swipe.mode === 'move') startX = clamp(swipe.startX + dx / innerWidth * 2.4, 0.8);
+  if (swipe.mode === 'throw') swipe.path.push([dx, dy]);
+});
+canvas.addEventListener('pointerup', e => {
+  const sw = swipe;
+  swipe = null;
+  if (!sw || sw.mode !== 'throw' || state !== 'aim') return;
+  const dx = e.clientX - sw.x, dy = e.clientY - sw.y, length = Math.hypot(dx, dy);
+  if (dy > -60) return;                 // too short, or not upward
+  const pace = length / Math.max(50, performance.now() - sw.time);   // pixels per ms
+  power = Math.max(0, Math.min(1, (pace - 0.3) / 1.7));
+  aim = clamp(Math.atan2(dx, -dy) * 0.2, 0.1);
+  const mid = sw.path[Math.floor(sw.path.length / 2)] || [0, 0];
+  const bend = (mid[0] * -dy + mid[1] * dx) / length;   // how far the swipe bulged
+  spin = clamp(-bend / 60, 1);
+  fill.style.width = power * 100 + '%';
+  ball.position.x = startX;
+  throwBall();
+});
+canvas.addEventListener('pointercancel', () => swipe = null);
+
+// ---------- Game loop ----------
+const clock = new THREE.Clock();
+const clamp = (v, limit) => Math.max(-limit, Math.min(limit, v));
+const dir = (plus, minus) => (keys[plus] ? 1 : 0) - (keys[minus] ? 1 : 0);
+function update() {
+  requestAnimationFrame(update);
+  const dt = Math.min(clock.getDelta(), 0.05);
+
+  if (state === 'aim') {
+    startX = clamp(startX + dir('ArrowRight', 'ArrowLeft') * dt * 0.9, 0.8);
+    aim = clamp(aim + dir('KeyD', 'KeyA') * dt * 0.07, 0.1);
+    spin = clamp(spin + dir('KeyE', 'KeyQ') * dt * 1.2, 1);
+    ball.position.x = startX;
+    const pct = Math.round(Math.abs(spin) * 100);
+    spinText.textContent = pct ? `Spin: ${spin < 0 ? 'left' : 'right'} ${pct}%` : 'Spin: none';
+  }
+  if (state === 'charge') {
+    chargeTime += dt;
+    const t = (chargeTime / 1.2) % 2;
+    power = t <= 1 ? t : 2 - t;
+    fill.style.width = power * 100 + '%';
+    fill.style.background = power > 0.7 ? '#FF3DAE' : '#29E7FF';
+  }
+  if (state === 'roll' || state === 'wait') {
+    const steps = Math.ceil(dt * 240), h = dt / steps;   // small steps: nothing passes through
+    for (let i = 0; i < steps; i++) {
+      if (ball.visible) moveBall(h);
+      collide();
+      movePins(h);
+    }
+  }
+  if (state === 'roll') {
+    rollTime += dt;
+    if (!ball.visible || rollTime > 8) {
+      state = 'wait';
+      waitTime = 2.5;
+    }
+  } else if (state === 'wait') {
+    waitTime -= dt;
+    if (waitTime <= 0) { recordBall(); state = 'show'; waitTime = 1.5; }
+  } else if (state === 'show') {
+    waitTime -= dt;
+    if (waitTime <= 0) nextTurn();
+  }
+
+  if (rollGain) rollGain.gain.value = state === 'roll' && ball.visible && !muted ? 0.5 : 0;
+  draw();
+  aimLine.position.set(startX, 0, 0);
+  aimLine.rotation.y = -aim;
+  const following = ['roll', 'wait', 'show'].includes(state);
+  const ease = Math.min(1, dt * 5);      // glide, don't jump
+  const targetZ = following ? Math.max(-15.5, Math.min(3.4, ball.position.z + 3)) : 3.4;
+  camera.position.x += ((following ? ball.position.x * 0.5 : 0) - camera.position.x) * ease;
+  camera.position.y += ((following ? 1.35 : 1.9) - camera.position.y) * ease;
+  camera.position.z += (targetZ - camera.position.z) * ease;
+  camera.lookAt(camera.position.x, 0, camera.position.z - 9);
+  renderer.render(scene, camera);
+}
+camera.position.set(0, 1.9, 3.4);
+update();
+</script>
+</body>
+</html>
